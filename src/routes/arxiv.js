@@ -42,6 +42,62 @@ function parseEntries(xml) {
   return entries;
 }
 
+/**
+ * GET /x402/ai/arxiv?arxiv_id=2301.07041
+ * Fetch full metadata for a single arXiv paper by ID (extended mode)
+ */
+router.get('/paper', async (req, res) => {
+  try {
+    const arxiv_id = req.query.arxiv_id;
+    if (!arxiv_id || !/^\d{4}\.\d{4,5}(v\d+)?$/.test(arxiv_id.trim())) {
+      return res.status(400).json({ error: 'Valid arxiv_id required (e.g. 2301.07041)' });
+    }
+
+    const cacheKey = `arxiv:paper:${arxiv_id}`;
+    const cached = cache.get(cacheKey);
+    if (cached) return res.json(cached);
+
+    const { data } = await axios.get('https://export.arxiv.org/api/query', {
+      params: { id_list: arxiv_id, max_results: 1 },
+      timeout: 12000
+    });
+
+    const entries = parseEntries(data);
+    if (!entries.length) return res.status(404).json({ error: 'arXiv paper not found' });
+
+    const p = entries[0];
+
+    // Extract full author list (not capped at 3) and categories
+    const authorFull = [...data.matchAll(/<name>([\s\S]*?)<\/name>/g)].map(m => m[1].trim());
+    const categories = [...data.matchAll(/term="([^"]+)"/g)].map(m => m[1]).filter(c => c.includes('.'));
+    const doiMatch = data.match(/<arxiv:doi[^>]*>([\s\S]*?)<\/arxiv:doi>/);
+    const journalMatch = data.match(/<arxiv:journal_ref[^>]*>([\s\S]*?)<\/arxiv:journal_ref>/);
+
+    // Full untruncated summary
+    const fullSummary = (data.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1]
+      ?.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() || p.summary;
+
+    const result = {
+      success: true,
+      arxiv_id,
+      title: p.title,
+      abstract: fullSummary,
+      published: p.published,
+      authors: authorFull,
+      categories,
+      doi: doiMatch ? doiMatch[1].trim() : null,
+      journal_ref: journalMatch ? journalMatch[1].trim() : null,
+      url: p.url,
+      pdf_url: `https://arxiv.org/pdf/${arxiv_id}`,
+      source: 'arXiv.org'
+    };
+    cache.set(cacheKey, result);
+    return res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 router.get('/', async (req, res) => {
   try {
     const q = req.query.q || 'large language model';
